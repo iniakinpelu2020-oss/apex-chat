@@ -17,6 +17,8 @@ import {
   ShieldCheck,
   Pencil,
   UserPlus,
+  Bell,
+  LogOut,
 } from 'lucide-react'
 import { ChatList } from './ChatList'
 import { Avatar } from './Avatar'
@@ -48,6 +50,9 @@ export function Sidebar({
   onUpdateSettings,
   onUpdateProfile,
   onResetDemo,
+  notificationPermission,
+  onRequestNotifications,
+  onLogout,
 }) {
   const [editingField, setEditingField] = useState(null)
   const [fieldDraft, setFieldDraft] = useState('')
@@ -423,14 +428,44 @@ export function Sidebar({
                 <span className="toggle-knob" />
               </button>
             </div>
+            <div className="settings-row">
+              <div className="settings-row-info">
+                <Bell size={18} />
+                <div>
+                  <div className="settings-row-title">Push notifications</div>
+                  <div className="status-sub">
+                    {notificationPermission === 'granted'
+                      ? 'Enabled for background messages & calls'
+                      : notificationPermission === 'denied'
+                        ? 'Blocked in browser settings'
+                        : 'Click to enable browser alerts'}
+                  </div>
+                </div>
+              </div>
+              <button
+                id="settings-notif-btn"
+                className={`toggle-switch ${notificationPermission === 'granted' ? 'on' : ''}`}
+                onClick={onRequestNotifications}
+                aria-label="Enable push notifications"
+                aria-pressed={notificationPermission === 'granted'}
+              >
+                <span className="toggle-knob" />
+              </button>
+            </div>
           </div>
 
           <div className="settings-section">
-            <div className="section-label">Data</div>
-            <button className="danger-outline-btn" onClick={onResetDemo}>
-              <RotateCcw size={16} />
-              Reset demo conversations
+            <div className="section-label">Account</div>
+            <button id="btn-logout" className="danger-outline-btn" onClick={onLogout}>
+              <LogOut size={16} />
+              Sign out
             </button>
+            {onResetDemo && (
+              <button className="danger-outline-btn subtle" onClick={onResetDemo}>
+                <RotateCcw size={16} />
+                Reset demo data
+              </button>
+            )}
           </div>
         </div>
       </div>

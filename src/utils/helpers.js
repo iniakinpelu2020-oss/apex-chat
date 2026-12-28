@@ -60,16 +60,13 @@ export function isEmojiOnly(text) {
   if (!text) return false
   const trimmed = text.trim()
   if (!trimmed || trimmed.length > 18) return false
-  // Strip emoji sequences, variation selectors, ZWJ, and whitespace
-  const withoutEmoji = trimmed.replace(
-    /[\p{Extended_Pictographic}\p{Emoji_Component}\u200d\ufe0f\s]/gu,
-    ''
-  )
-  if (withoutEmoji.length > 0) return false
-  const count = Array.from(trimmed.replace(/\s+/g, '')).filter((ch) =>
-    /\p{Extended_Pictographic}/u.test(ch)
-  ).length
-  return count >= 1 && count <= 3
+  const stripped = trimmed
+    .replaceAll('\u200d', '')
+    .replaceAll('\ufe0f', '')
+    .replace(/\s+/g, '')
+  const chars = Array.from(stripped)
+  if (chars.length === 0 || chars.length > 3) return false
+  return chars.every((ch) => /\p{Extended_Pictographic}/u.test(ch))
 }
 
 export function getInitials(name = '') {

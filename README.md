@@ -1,30 +1,53 @@
 # Apex Chat
 
-A fast, responsive messaging web app rebuilt with React and Vite, inspired by WhatsApp Web.
+A full-stack, real-time messaging web app inspired by WhatsApp Web, built with **React**, **Vite**, **Express**, **Socket.IO**, **SQLite (`node:sqlite`)**, and **WebRTC**.
 
 ## Features
 
-- **Chats & Groups**: Direct and group conversations, live search, filter pills (`All`, `Unread`, `Favorites`, `Groups`), pinned/archived chats, drafts, and row context menus.
-- **Rich Messages**: Text with clickable links, jumbo emojis, photo attachments with lightbox preview, voice notes with interactive waveform playback, document cards, and live polls.
-- **Interactions**: Quick & full emoji reactions, reply quotes, message editing, starring, forwarding, copying, deletion, read-receipt checkmarks, typing indicators, simulated auto-replies, and subtle Web Audio chimes.
-- **Status, Communities & Calls**: Auto-advancing Status viewer & composer, Communities view, Call log, and interactive voice/video Call overlay.
-- **Theming & Settings**: Classic Light & Midnight Dark modes, 6 wallpaper presets, profile editing, and `localStorage` persistence.
+- **Real-Time Backend & Persistence**: Node.js + Express + Socket.IO server backed by Node 22 built-in SQLite (`server/data/apex-chat.sqlite`). Supports real-time message delivery, typing indicators, read receipts, online/last-seen presence, reactions, edits, deletes, starring, polls, statuses, and call logs.
+- **Authentication & Multi-User Accounts**: Register or sign in with **email or phone number** and password (salted `scrypt` hashing + HMAC-SHA256 JWT tokens).
+- **Live WebRTC Voice & Video Calling**: Peer-to-peer `RTCPeerConnection` calls with Socket.IO signaling (`offer`/`answer`/`ICE`), incoming call Answer/Decline UI, real mute & camera track toggles, and graceful fallback when camera/mic devices are unavailable.
+- **Push Notifications**: Service Worker (`public/sw.js`) + browser `Notification` API integration for background messages and incoming calls, toggleable inside Settings.
+- **Full Messaging UI**: Direct & group chats, search, filter pills, photo attachments with lightbox, voice note recording/waveform playback, document cards, interactive polls, Classic Light & Midnight Dark modes, and 6 wallpaper presets.
 
-## Local Development
+## Quick Start (Full-Stack)
+
+Requires **Node.js 22+**.
 
 ```bash
 npm install
+npm run build
+npm start
+```
+
+Open `http://localhost:3001`.
+
+### Development Mode
+
+Run the backend and Vite dev server (with `/api` and `/socket.io` proxy) in two terminals:
+
+```bash
+npm run server
 npm run dev
 ```
 
-## Production Build
+### Demo Accounts
 
-```bash
-npm run build
-```
+All seeded demo accounts use password **`password123`**:
+- `amara@apexchat.dev` (Amara Okafor)
+- `tunde@apexchat.dev` (Tunde Adeyemi)
+- `elena@apexchat.dev` (Elena Rostova)
+- `maya@apexchat.dev` (Maya Lin)
 
-## Deploy to Cloudflare Pages
+Open two browser tabs, sign in as two different accounts, and test live chat, typing indicators, read receipts, polls, and WebRTC calls.
 
-- **Framework preset**: Vite
-- **Build command**: `npm run build`
-- **Build output directory**: `dist`
+## Environment Variables
+
+- `PORT` — Server port (default: `3001`)
+- `JWT_SECRET` — Secret used to sign auth tokens (recommended for production)
+- `APEX_DB_PATH` — Custom path for the SQLite database file
+
+## Deployment Notes
+
+- **Cloudflare Pages (frontend static)**: Build command `npm run build`, output directory `dist`. Point `/api` and `/socket.io` to your hosted Node/Socket.IO backend.
+- **Full-stack Node host** (Fly.io, Render, Railway, VPS): Run `npm run build && npm start` with a persistent volume for `server/data/`.

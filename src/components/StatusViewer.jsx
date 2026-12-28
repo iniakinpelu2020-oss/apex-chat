@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { X, ChevronLeft, ChevronRight, Pause, Play, SendHorizontal } from 'lucide-react'
 import { Avatar } from './Avatar'
 import { formatChatListTime } from '../utils/helpers'
@@ -6,17 +6,35 @@ import { formatChatListTime } from '../utils/helpers'
 const DURATION_MS = 6000
 
 export function StatusViewer({ status, onClose, onReply }) {
-  const [index, setIndex] = useState(0)
-  const [progress, setProgress] = useState(0)
+  const [state, setState] = useState({ statusId: status?.id || null, index: 0, progress: 0 })
   const [paused, setPaused] = useState(false)
   const [replyText, setReplyText] = useState('')
 
+  const statusId = status?.id || null
+  const index = state.statusId === statusId ? state.index : 0
+  const progress = state.statusId === statusId ? state.progress : 0
   const item = status?.items?.[index]
 
-  useEffect(() => {
-    setIndex(0)
-    setProgress(0)
-  }, [status?.id])
+  const setIndex = useCallback(
+    (updater) =>
+      setState((prev) => {
+        const curIdx = prev.statusId === statusId ? prev.index : 0
+        const nextIdx = typeof updater === 'function' ? updater(curIdx) : updater
+        return { statusId, index: nextIdx, progress: 0 }
+      }),
+    [statusId]
+  )
+
+  const setProgress = useCallback(
+    (updater) =>
+      setState((prev) => {
+        const curIdx = prev.statusId === statusId ? prev.index : 0
+        const curProg = prev.statusId === statusId ? prev.progress : 0
+        const nextProg = typeof updater === 'function' ? updater(curProg) : updater
+        return { statusId, index: curIdx, progress: nextProg }
+      }),
+    [statusId]
+  )
 
   useEffect(() => {
     if (!status || paused) return
@@ -36,7 +54,7 @@ export function StatusViewer({ status, onClose, onReply }) {
       })
     }, tick)
     return () => clearInterval(timer)
-  }, [status, index, paused, onClose])
+  }, [status, index, paused, onClose, setIndex, setProgress])
 
   useEffect(() => {
     const onKey = (e) => {
@@ -52,7 +70,7 @@ export function StatusViewer({ status, onClose, onReply }) {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [index, status, onClose])
+  }, [index, status, onClose, setIndex, setProgress])
 
   if (!status || !item) return null
 

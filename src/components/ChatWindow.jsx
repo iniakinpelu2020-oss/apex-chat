@@ -144,8 +144,10 @@ export function ChatWindow({
   }
 
   useEffect(() => {
-    if (currentMatchId) {
-      jumpToMessage(currentMatchId)
+    if (!currentMatchId) return
+    const node = document.getElementById(`msg-${currentMatchId}`)
+    if (node) {
+      node.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
   }, [currentMatchId])
 
