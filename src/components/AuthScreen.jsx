@@ -35,18 +35,28 @@ export function AuthScreen({ onAuthenticated }) {
             },
           },
         })
-        if (signUpError) throw signUpError
+        if (signUpError) {
+          if (/already registered/i.test(signUpError.message)) {
+            throw new Error(
+              'That email is already registered (including accounts created in Pulse Chat). Switch to Sign in instead.'
+            )
+          }
+          throw signUpError
+        }
         if (!data.session) {
           setNotice('Account created! Please check your email to confirm your account, then sign in.')
           setMode('login')
           return
         }
         // Upsert profile row
-        await supabase.from('profiles').upsert({
+        const { error: profileError } = await supabase.from('profiles').upsert({
           id: data.session.user.id,
           username: cleanUser,
           display_name: displayName.trim() || cleanUser,
         })
+        if (profileError && /duplicate|unique/i.test(profileError.message)) {
+          throw new Error('That username is already taken. Please pick a different username.')
+        }
         onAuthenticated(data.session)
       } else {
         const { data, error: signInError } = await supabase.auth.signInWithPassword({
@@ -136,7 +146,9 @@ export function AuthScreen({ onAuthenticated }) {
                     type="text"
                     placeholder="e.g. alex_morgan"
                     value={username}
-                    onChange={(e) => setUsername(sanitizeUsername(e.target.value))}
+                    onChange={(e) =>
+                      setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20))
+                    }
                     required
                     minLength={3}
                     maxLength={20}
