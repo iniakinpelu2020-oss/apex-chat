@@ -38,7 +38,7 @@ export function AuthScreen({ onAuthenticated }) {
         if (signUpError) {
           if (/already registered/i.test(signUpError.message)) {
             throw new Error(
-              'That email is already registered (including accounts created in Pulse Chat). Switch to Sign in instead.'
+              'This email address is already registered (it is not a username error). Switch to Sign in with that email, or use a different email.'
             )
           }
           throw signUpError
