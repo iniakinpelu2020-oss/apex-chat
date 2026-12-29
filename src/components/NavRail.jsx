@@ -7,6 +7,7 @@ import {
   Sun,
   Moon,
   Star,
+  Sparkles,
 } from 'lucide-react'
 import { ApexLogo } from './ApexLogo'
 import { Avatar } from './Avatar'
@@ -21,6 +22,8 @@ export function NavRail({
   onToggleTheme,
   profile,
   onOpenStarred,
+  onOpenAi,
+  aiOpen,
 }) {
   const navItems = [
     {
@@ -94,6 +97,16 @@ export function NavRail({
           aria-label="Starred messages"
         >
           <Star size={20} strokeWidth={1.85} />
+        </button>
+
+        <button
+          id="rail-ai-btn"
+          className={`nav-rail-btn ai-rail-btn ${aiOpen ? 'active' : ''}`}
+          onClick={onOpenAi}
+          title="Apex AI assistant"
+          aria-label="Apex AI assistant"
+        >
+          <Sparkles size={20} strokeWidth={aiOpen ? 2.2 : 1.9} />
         </button>
       </div>
 

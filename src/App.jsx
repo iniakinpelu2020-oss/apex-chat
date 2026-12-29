@@ -7,6 +7,7 @@ import { ChatWindow } from './components/ChatWindow'
 import { RightDrawer } from './components/RightDrawer'
 import { StatusViewer } from './components/StatusViewer'
 import { CallOverlay } from './components/CallOverlay'
+import { AiPanel } from './components/AiPanel'
 import {
   NewChatModal,
   PollModal,
@@ -15,6 +16,7 @@ import {
   ImageLightbox,
 } from './components/Modals'
 import { Toast } from './components/Toast'
+import { getSmartReplies } from './utils/ai'
 import {
   supabase,
   getSignedMediaUrl,
@@ -114,6 +116,7 @@ export function App() {
   const [statusComposerOpen, setStatusComposerOpen] = useState(false)
   const [lightbox, setLightbox] = useState(null)
   const [toast, setToast] = useState(null)
+  const [smartReplies, setSmartReplies] = useState([])
 
   // Live WebRTC Call State (signaled via Supabase Realtime Broadcast)
   const [activeCall, setActiveCall] = useState(null)
@@ -661,6 +664,36 @@ export function App() {
     [chats, activeChatId]
   )
 
+  const lastMsg = activeChat?.messages?.[activeChat.messages.length - 1]
+  const lastMsgId = lastMsg?.id || null
+  const lastMsgIncoming = Boolean(lastMsg && lastMsg.senderId !== 'me' && lastMsg.text)
+
+  useEffect(() => {
+    let cancelled = false
+    if (!activeChat || !lastMsgIncoming) {
+      const t = setTimeout(() => {
+        if (!cancelled) setSmartReplies([])
+      }, 0)
+      return () => {
+        cancelled = true
+        clearTimeout(t)
+      }
+    }
+    const recent = activeChat.messages
+      .filter((m) => !m.deleted && m.text)
+      .slice(-6)
+      .map((m) => ({
+        role: m.senderId === 'me' ? 'assistant' : 'user',
+        content: m.text,
+      }))
+    getSmartReplies(recent).then((replies) => {
+      if (!cancelled) setSmartReplies(replies)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [activeChatId, lastMsgId, lastMsgIncoming]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const typingChatIds = useMemo(() => {
     const set = new Set()
     Object.entries(typingMap).forEach(([cid, users]) => {
@@ -1135,6 +1168,8 @@ export function App() {
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           profile={profile || { name: 'Me', avatarColor: '#008069' }}
           onOpenStarred={() => setDrawerMode((m) => (m === 'starred' ? null : 'starred'))}
+          onOpenAi={() => setDrawerMode((m) => (m === 'ai' ? null : 'ai'))}
+          aiOpen={drawerMode === 'ai'}
         />
 
         <aside className="sidebar-container">
@@ -1195,9 +1230,12 @@ export function App() {
           onDownloadDoc={(fileName) => showToast(`Downloaded ${fileName}`)}
           onDraftChange={handleDraftChange}
           onChatAction={handleChatAction}
+          onOpenAi={() => setDrawerMode((m) => (m === 'ai' ? null : 'ai'))}
+          aiOpen={drawerMode === 'ai'}
+          smartReplies={smartReplies}
         />
 
-        {drawerMode && (
+        {drawerMode && drawerMode !== 'ai' && (
           <RightDrawer
             mode={drawerMode}
             chat={activeChat}
@@ -1212,6 +1250,19 @@ export function App() {
             onJumpToStarred={handleJumpToStarred}
           />
         )}
+
+        <AiPanel
+          open={drawerMode === 'ai'}
+          chat={activeChat}
+          onClose={() => setDrawerMode(null)}
+          onCopy={handleCopy}
+          onInsertReply={(text) => {
+            if (activeChat) {
+              handleSendText(activeChat.id, text)
+              showToast('Sent AI reply to chat')
+            }
+          }}
+        />
       </div>
 
       <StatusViewer

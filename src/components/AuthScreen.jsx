@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { Lock, Mail, User, AtSign, KeyRound, ArrowRight, Loader2 } from 'lucide-react'
+import { useState, useRef } from 'react'
+import { motion, useMotionValue, useSpring, useTransform, AnimatePresence } from 'framer-motion'
+import { Lock, Mail, User, AtSign, KeyRound, ArrowRight, Loader2, Sparkles } from 'lucide-react'
 import { ApexLogo } from './ApexLogo'
 import { supabase, sanitizeUsername } from '../utils/supabase'
 
@@ -12,6 +13,25 @@ export function AuthScreen({ onAuthenticated }) {
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(false)
+
+  // Interactive 3D tilt tracking
+  const cardRef = useRef(null)
+  const mouseX = useMotionValue(0)
+  const mouseY = useMotionValue(0)
+  const rotateX = useSpring(useTransform(mouseY, [-0.5, 0.5], [7, -7]), { stiffness: 180, damping: 20 })
+  const rotateY = useSpring(useTransform(mouseX, [-0.5, 0.5], [-7, 7]), { stiffness: 180, damping: 20 })
+
+  const handleMouseMove = (e) => {
+    const rect = cardRef.current?.getBoundingClientRect()
+    if (!rect) return
+    mouseX.set((e.clientX - rect.left) / rect.width - 0.5)
+    mouseY.set((e.clientY - rect.top) / rect.height - 0.5)
+  }
+
+  const handleMouseLeave = () => {
+    mouseX.set(0)
+    mouseY.set(0)
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -48,7 +68,6 @@ export function AuthScreen({ onAuthenticated }) {
           setMode('login')
           return
         }
-        // Upsert profile row
         const { error: profileError } = await supabase.from('profiles').upsert({
           id: data.session.user.id,
           username: cleanUser,
@@ -74,89 +93,123 @@ export function AuthScreen({ onAuthenticated }) {
   }
 
   return (
-    <div className="auth-page">
-      <div className="app-top-strip" aria-hidden="true" />
-      <div className="auth-card">
-        <div className="auth-brand">
-          <div className="auth-logo-wrap">
+    <div className="auth-page auth-3d-stage">
+      <div className="auth-ambient-orbs" aria-hidden="true">
+        <span className="orb orb-1" />
+        <span className="orb orb-2" />
+        <span className="orb orb-3" />
+      </div>
+
+      <motion.div
+        ref={cardRef}
+        onMouseMove={handleMouseMove}
+        onMouseLeave={handleMouseLeave}
+        className="auth-card auth-card-3d"
+        initial={{ opacity: 0, y: 26, scale: 0.96, rotateX: 8 }}
+        animate={{ opacity: 1, y: 0, scale: 1, rotateX: 0 }}
+        transition={{ type: 'spring', stiffness: 210, damping: 24 }}
+        style={{
+          rotateX,
+          rotateY,
+          transformPerspective: 1200,
+          transformStyle: 'preserve-3d',
+        }}
+      >
+        <div className="auth-brand" style={{ transform: 'translateZ(26px)' }}>
+          <motion.div
+            className="auth-logo-wrap logo-3d-float"
+            animate={{ y: [0, -5, 0], rotateY: [0, 8, 0, -8, 0] }}
+            transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
+          >
             <ApexLogo size={42} />
-          </div>
+          </motion.div>
           <div>
             <h1 className="auth-title">
               Apex <span className="accent-text">Chat</span>
             </h1>
-            <p className="auth-subtitle">Powered by Supabase Auth, Realtime &amp; WebRTC</p>
+            <p className="auth-subtitle">
+              <Sparkles size={12} className="inline-sparkle" />
+              Real-time messaging, WebRTC &amp; Apex AI
+            </p>
           </div>
         </div>
 
-        <div className="auth-mode-tabs" role="tablist">
-          <button
-            id="auth-tab-login"
-            role="tab"
-            aria-selected={mode === 'login'}
-            className={mode === 'login' ? 'active' : ''}
-            onClick={() => {
-              setMode('login')
-              setError('')
-              setNotice('')
-            }}
-          >
-            Sign in
-          </button>
-          <button
-            id="auth-tab-register"
-            role="tab"
-            aria-selected={mode === 'register'}
-            className={mode === 'register' ? 'active' : ''}
-            onClick={() => {
-              setMode('register')
-              setError('')
-              setNotice('')
-            }}
-          >
-            Create account
-          </button>
+        <div className="auth-mode-tabs" role="tablist" style={{ transform: 'translateZ(18px)' }}>
+          {['login', 'register'].map((tab) => (
+            <button
+              key={tab}
+              id={`auth-tab-${tab}`}
+              role="tab"
+              aria-selected={mode === tab}
+              className={`auth-tab-btn ${mode === tab ? 'active' : ''}`}
+              onClick={() => {
+                setMode(tab)
+                setError('')
+                setNotice('')
+              }}
+            >
+              {mode === tab && (
+                <motion.span
+                  layoutId="auth-tab-pill"
+                  className="auth-tab-indicator"
+                  transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                />
+              )}
+              <span className="auth-tab-label">
+                {tab === 'login' ? 'Sign in' : 'Create account'}
+              </span>
+            </button>
+          ))}
         </div>
 
-        <form className="auth-form" onSubmit={handleSubmit}>
-          {mode === 'register' && (
-            <>
-              <label className="auth-field">
-                <span>Display name</span>
-                <div className="auth-input-wrap">
-                  <User size={16} />
-                  <input
-                    id="auth-name"
-                    type="text"
-                    placeholder="Enter your name"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    required
-                    maxLength={40}
-                  />
-                </div>
-              </label>
+        <form className="auth-form" onSubmit={handleSubmit} style={{ transform: 'translateZ(20px)' }}>
+          <AnimatePresence initial={false} mode="popLayout">
+            {mode === 'register' && (
+              <motion.div
+                key="register-fields"
+                className="auth-register-fields"
+                initial={{ opacity: 0, height: 0, y: -6 }}
+                animate={{ opacity: 1, height: 'auto', y: 0 }}
+                exit={{ opacity: 0, height: 0, y: -6 }}
+                transition={{ duration: 0.22 }}
+              >
+                <label className="auth-field">
+                  <span>Display name</span>
+                  <div className="auth-input-wrap">
+                    <User size={16} />
+                    <input
+                      id="auth-name"
+                      type="text"
+                      placeholder="Enter your name"
+                      value={displayName}
+                      onChange={(e) => setDisplayName(e.target.value)}
+                      required
+                      maxLength={40}
+                    />
+                  </div>
+                </label>
 
-              <label className="auth-field">
-                <span>Username</span>
-                <div className="auth-input-wrap">
-                  <AtSign size={16} />
-                  <input
-                    id="auth-username"
-                    type="text"
-                    placeholder="e.g. alex_morgan"
-                    value={username}
-                    onChange={(e) =>
-                      setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20))
-                    }
-                    required
-                    minLength={3}
-                    maxLength={20}
-                  />
-                </div>
-              </label>
-            </>
-          )}
+                <label className="auth-field">
+                  <span>Username</span>
+                  <div className="auth-input-wrap">
+                    <AtSign size={16} />
+                    <input
+                      id="auth-username"
+                      type="text"
+                      placeholder="e.g. alex_morgan"
+                      value={username}
+                      onChange={(e) =>
+                        setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20))
+                      }
+                      required
+                      minLength={3}
+                      maxLength={20}
+                    />
+                  </div>
+                </label>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           <label className="auth-field">
             <span>Email address</span>
@@ -192,22 +245,36 @@ export function AuthScreen({ onAuthenticated }) {
           </label>
 
           {notice && (
-            <div
+            <motion.div
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
               className="auth-error"
               style={{ background: 'var(--accent-soft)', color: 'var(--accent-strong)' }}
               role="status"
             >
               {notice}
-            </div>
+            </motion.div>
           )}
 
           {error && (
-            <div className="auth-error" role="alert">
+            <motion.div
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="auth-error"
+              role="alert"
+            >
               {error}
-            </div>
+            </motion.div>
           )}
 
-          <button id="auth-submit-btn" type="submit" className="auth-submit-btn" disabled={loading}>
+          <motion.button
+            id="auth-submit-btn"
+            type="submit"
+            whileHover={{ y: -1, scale: 1.01 }}
+            whileTap={{ scale: 0.98 }}
+            className="auth-submit-btn"
+            disabled={loading}
+          >
             {loading ? (
               <Loader2 size={18} className="spin" />
             ) : (
@@ -216,14 +283,14 @@ export function AuthScreen({ onAuthenticated }) {
                 <ArrowRight size={17} />
               </>
             )}
-          </button>
+          </motion.button>
         </form>
 
-        <div className="auth-footer-note">
+        <div className="auth-footer-note" style={{ transform: 'translateZ(12px)' }}>
           <Lock size={13} />
           <span>Secured by Supabase Auth with Row-Level Security.</span>
         </div>
-      </div>
+      </motion.div>
     </div>
   )
 }

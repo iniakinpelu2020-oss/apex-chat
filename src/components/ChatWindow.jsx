@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useMemo } from 'react'
+import { motion, AnimatePresence } from 'framer-motion'
 import {
   ArrowLeft,
   Search,
@@ -14,6 +15,7 @@ import {
   BellOff,
   Trash2,
   Eraser,
+  Sparkles,
 } from 'lucide-react'
 import { Avatar } from './Avatar'
 import { ApexLogo } from './ApexLogo'
@@ -52,6 +54,9 @@ export function ChatWindow({
   onDownloadDoc,
   onDraftChange,
   onChatAction,
+  onOpenAi,
+  aiOpen,
+  smartReplies = [],
 }) {
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
@@ -154,20 +159,30 @@ export function ChatWindow({
   if (!chat) {
     return (
       <main className="chat-empty-state">
-        <div className="empty-card">
-          <div className="empty-logo-ring">
+        <motion.div
+          className="empty-card"
+          initial={{ opacity: 0, y: 18, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ type: 'spring', stiffness: 220, damping: 24 }}
+        >
+          <motion.div
+            className="empty-logo-ring logo-3d-float"
+            animate={{ y: [0, -8, 0], rotateY: [0, 12, 0, -12, 0] }}
+            transition={{ duration: 6.5, repeat: Infinity, ease: 'easeInOut' }}
+            style={{ transformPerspective: 800 }}
+          >
             <ApexLogo size={54} />
-          </div>
-          <h2>Apex Chat for Web</h2>
+          </motion.div>
+          <h2>Apex Chat</h2>
           <p>
-            Fast, crisp, end-to-end encrypted messaging rebuilt in React. Select a
-            conversation to start chatting, share photos, vote in polls, or launch a call.
+            Real-time messaging, live WebRTC voice &amp; video calls, and Apex AI
+            built right in. Select a conversation or start a new chat.
           </p>
           <div className="empty-security">
             <Lock size={13} />
-            <span>Your personal messages are end-to-end encrypted</span>
+            <span>Secured by Supabase Auth &amp; Row-Level Security</span>
           </div>
-        </div>
+        </motion.div>
       </main>
     )
   }
@@ -266,6 +281,15 @@ export function ChatWindow({
         </div>
 
         <div className="header-actions" ref={headerMenuRef}>
+          <button
+            id="btn-open-ai"
+            className={`icon-btn ai-header-btn ${aiOpen ? 'active' : ''}`}
+            onClick={onOpenAi}
+            title="Apex AI"
+            aria-label="Open Apex AI assistant"
+          >
+            <Sparkles size={19} strokeWidth={1.9} />
+          </button>
           <button
             id="btn-call-video"
             className="icon-btn"
@@ -497,6 +521,34 @@ export function ChatWindow({
           </button>
         )}
       </div>
+
+      <AnimatePresence>
+        {smartReplies.length > 0 && !editingMessage && (
+          <motion.div
+            className="smart-replies-bar"
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 8 }}
+            transition={{ duration: 0.18 }}
+          >
+            <span className="smart-reply-badge" title="AI suggestions">
+              <Sparkles size={12} />
+            </span>
+            {smartReplies.map((reply) => (
+              <motion.button
+                key={reply}
+                type="button"
+                whileHover={{ y: -1, scale: 1.02 }}
+                whileTap={{ scale: 0.96 }}
+                className="smart-reply-chip"
+                onClick={() => onSendText(chat.id, reply, null)}
+              >
+                {reply}
+              </motion.button>
+            ))}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <Composer
         value={composerValue}
