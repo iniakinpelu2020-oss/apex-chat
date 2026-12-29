@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { io } from 'socket.io-client'
 import { Loader2 } from 'lucide-react'
 import { AuthScreen } from './components/AuthScreen'
 import { NavRail } from './components/NavRail'
@@ -16,22 +15,23 @@ import {
   ImageLightbox,
 } from './components/Modals'
 import { Toast } from './components/Toast'
-import { API_BASE, apiRequest, getToken, setToken } from './utils/api'
+import {
+  supabase,
+  getSignedMediaUrl,
+  sanitizeUsername,
+  colorForId,
+  uploadChatMedia,
+} from './utils/supabase'
 import {
   registerServiceWorker,
   getNotificationPermission,
   requestNotificationPermission,
   showLocalNotification,
 } from './utils/notifications'
-import {
-  uid,
-  generateWaveform,
-  formatDuration,
-  playChime,
-} from './utils/helpers'
+import { uid, formatDuration, playChime } from './utils/helpers'
 import './App.css'
 
-const SETTINGS_KEY = 'apex_chat_settings_v2'
+const SETTINGS_KEY = 'apex_chat_settings_v3'
 const ICE_CONFIG = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -55,36 +55,34 @@ function loadSettings() {
   }
 }
 
-function normalizeMessage(msg, myId) {
-  return {
-    ...msg,
-    senderId: msg.senderId === myId ? 'me' : msg.senderId,
-    reactions: (msg.reactions || []).map((r) => ({
-      ...r,
-      by: (r.by || []).map((id) => (id === myId ? 'me' : id)),
-    })),
-    options: msg.options
-      ? msg.options.map((o) => ({
-          ...o,
-          votes: (o.votes || []).map((id) => (id === myId ? 'me' : id)),
-        }))
-      : undefined,
+async function mapDbMessage(row, myId, otherLastReadMs = 0) {
+  let imageUrl = null
+  if (row.kind === 'image' && row.media_path) {
+    imageUrl = await getSignedMediaUrl('chat-media', row.media_path)
   }
-}
-
-function normalizeChat(chat, myId) {
+  const ts = new Date(row.created_at).getTime()
+  const isMine = row.sender_id === myId
   return {
-    ...chat,
-    memberIds: (chat.memberIds || []).map((id) => (id === myId ? 'me' : id)),
-    admins: (chat.admins || []).map((id) => (id === myId ? 'me' : id)),
-    messages: (chat.messages || []).map((m) => normalizeMessage(m, myId)),
+    id: row.id,
+    chatId: row.conversation_id,
+    senderId: isMine ? 'me' : row.sender_id,
+    type: row.kind === 'image' ? 'image' : 'text',
+    text: row.kind === 'text' ? row.body || '' : '',
+    caption: row.kind === 'image' ? row.body || '' : '',
+    imageUrl,
+    mediaPath: row.media_path || null,
+    status: isMine ? (otherLastReadMs >= ts ? 'read' : 'delivered') : 'read',
+    reactions: [],
+    starred: false,
+    timestamp: ts,
   }
 }
 
 export function App() {
   const initialSettings = useMemo(() => loadSettings(), [])
-  const [token, setAuthToken] = useState(() => getToken())
-  const [authLoading, setAuthLoading] = useState(() => Boolean(getToken()))
+  const [session, setSession] = useState(null)
+  const [authReady, setAuthReady] = useState(false)
+  const [dataLoading, setDataLoading] = useState(false)
 
   const [theme, setTheme] = useState(initialSettings.theme || 'light')
   const [settings, setSettings] = useState({
@@ -101,13 +99,14 @@ export function App() {
   const [statuses, setStatuses] = useState([])
   const [calls, setCalls] = useState([])
   const [communities] = useState([])
+  const [onlineIds, setOnlineIds] = useState(() => new Set())
 
   const [activeTab, setActiveTab] = useState('chats')
   const [activeChatId, setActiveChatId] = useState(null)
   const [mobileShowChat, setMobileShowChat] = useState(false)
   const [drawerMode, setDrawerMode] = useState(null)
 
-  const [typingMap, setTypingMap] = useState(() => ({})) // chatId -> Set<userId>
+  const [typingMap, setTypingMap] = useState(() => ({}))
   const [viewingStatus, setViewingStatus] = useState(null)
   const [newChatModal, setNewChatModal] = useState({ open: false, mode: 'direct' })
   const [pollChatId, setPollChatId] = useState(null)
@@ -116,29 +115,30 @@ export function App() {
   const [lightbox, setLightbox] = useState(null)
   const [toast, setToast] = useState(null)
 
-  // Live WebRTC Call State
-  const [activeCall, setActiveCall] = useState(null) // { callId, contactId, name, avatarUrl, avatarColor, type, offer? }
-  const [callPhase, setCallPhase] = useState('calling') // 'calling' | 'incoming' | 'connected'
+  // Live WebRTC Call State (signaled via Supabase Realtime Broadcast)
+  const [activeCall, setActiveCall] = useState(null)
+  const [callPhase, setCallPhase] = useState('calling')
   const [localStream, setLocalStream] = useState(null)
   const [remoteStream, setRemoteStream] = useState(null)
   const [mediaError, setMediaError] = useState('')
   const [callMuted, setCallMuted] = useState(false)
   const [callCamOn, setCallCamOn] = useState(false)
 
-  const socketRef = useRef(null)
   const pcRef = useRef(null)
   const localStreamRef = useRef(null)
-  const activeCallRef = useRef(null)
+  const rtcChannelRef = useRef(null)
+  const chatChannelsRef = useRef(new Map())
   const activeChatIdRef = useRef(null)
   const myIdRef = useRef(null)
   const soundRef = useRef(settings.sound)
   const toastTimerRef = useRef(null)
   const typingStopTimerRef = useRef(null)
+  const contactsRef = useRef([])
 
-  useEffect(() => { activeCallRef.current = activeCall }, [activeCall])
   useEffect(() => { activeChatIdRef.current = activeChatId }, [activeChatId])
-  useEffect(() => { myIdRef.current = profile?.id || null }, [profile?.id])
+  useEffect(() => { myIdRef.current = session?.user?.id || null }, [session?.user?.id])
   useEffect(() => { soundRef.current = settings.sound }, [settings.sound])
+  useEffect(() => { contactsRef.current = contacts }, [contacts])
 
   const showToast = useCallback((msg) => {
     clearTimeout(toastTimerRef.current)
@@ -146,7 +146,6 @@ export function App() {
     toastTimerRef.current = setTimeout(() => setToast(null), 2800)
   }, [])
 
-  // Cleanup toast timer
   useEffect(() => {
     return () => clearTimeout(toastTimerRef.current)
   }, [])
@@ -186,6 +185,19 @@ export function App() {
     }
   }, [theme, settings])
 
+  // Watch Supabase Auth session
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session || null)
+      setAuthReady(true)
+    })
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession || null)
+      setAuthReady(true)
+    })
+    return () => listener?.subscription?.unsubscribe()
+  }, [])
+
   const cleanupMediaAndPc = useCallback(() => {
     if (pcRef.current) {
       pcRef.current.onicecandidate = null
@@ -202,6 +214,13 @@ export function App() {
     setMediaError('')
     setCallMuted(false)
     setCallCamOn(false)
+  }, [])
+
+  const sendRtcSignal = useCallback(async (toUserId, event, payload) => {
+    const ch = supabase.channel(`rtc:${toUserId}`)
+    await ch.subscribe()
+    await ch.send({ type: 'broadcast', event, payload })
+    supabase.removeChannel(ch)
   }, [])
 
   const acquireMedia = useCallback(async (type) => {
@@ -225,334 +244,417 @@ export function App() {
     }
   }, [])
 
-  const createPeerConnection = useCallback((remoteUserId, callId) => {
-    const pc = new RTCPeerConnection(ICE_CONFIG)
-    pcRef.current = pc
-
-    const remote = new MediaStream()
-    setRemoteStream(remote)
-
-    pc.ontrack = (event) => {
-      event.streams[0]?.getTracks().forEach((track) => remote.addTrack(track))
-    }
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate && socketRef.current) {
-        socketRef.current.emit('webrtc:ice', {
-          toUserId: remoteUserId,
-          callId,
-          candidate: event.candidate,
-        })
+  const createPeerConnection = useCallback(
+    (remoteUserId, callId) => {
+      const pc = new RTCPeerConnection(ICE_CONFIG)
+      pcRef.current = pc
+      const remote = new MediaStream()
+      setRemoteStream(remote)
+      pc.ontrack = (event) => {
+        event.streams[0]?.getTracks().forEach((track) => remote.addTrack(track))
       }
-    }
+      pc.onicecandidate = (event) => {
+        if (event.candidate) {
+          sendRtcSignal(remoteUserId, 'ice', { callId, candidate: event.candidate })
+        }
+      }
+      return pc
+    },
+    [sendRtcSignal]
+  )
 
-    return pc
+  const ensureProfile = useCallback(async (user) => {
+    const { data: existing } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle()
+
+    if (existing) return existing
+
+    const fallbackName =
+      user.user_metadata?.display_name || user.email?.split('@')[0] || 'Apex User'
+    const fallbackUsername =
+      sanitizeUsername(user.user_metadata?.username || fallbackName) || `user_${user.id.slice(0, 6)}`
+    const { data: created } = await supabase
+      .from('profiles')
+      .upsert({
+        id: user.id,
+        username: fallbackUsername.length >= 3 ? fallbackUsername : `usr_${user.id.slice(0, 6)}`,
+        display_name: fallbackName,
+      })
+      .select('*')
+      .single()
+    return created
   }, [])
 
-  // Bootstrap REST + connect Socket.IO when authenticated
-  useEffect(() => {
-    if (!token) return
-    let cancelled = false
-    let socket = null
+  const loadMessagesForChat = useCallback(async (chatId, myId, otherLastReadMs = 0) => {
+    const { data: rows } = await supabase
+      .from('messages')
+      .select('*')
+      .eq('conversation_id', chatId)
+      .order('created_at', { ascending: true })
+      .limit(200)
+    if (!rows) return []
+    return Promise.all(rows.map((r) => mapDbMessage(r, myId, otherLastReadMs)))
+  }, [])
 
-    async function connect() {
+  const loadStatuses = useCallback(async (profilesMap) => {
+    const { data: rows } = await supabase
+      .from('statuses')
+      .select('*')
+      .gt('expires_at', new Date().toISOString())
+      .order('created_at', { ascending: true })
+    if (!rows) return []
+
+    const grouped = new Map()
+    for (const r of rows) {
+      const user = profilesMap[r.user_id]
+      if (!grouped.has(r.user_id)) {
+        grouped.set(r.user_id, {
+          id: `st_${r.user_id}`,
+          contactId: r.user_id,
+          name: user?.name || 'User',
+          avatarUrl: user?.avatarUrl || null,
+          avatarColor: user?.avatarColor || colorForId(r.user_id),
+          viewed: false,
+          items: [],
+        })
+      }
+      let img = null
+      if (r.kind === 'image' && r.media_path) {
+        img = await getSignedMediaUrl('status-media', r.media_path)
+      }
+      grouped.get(r.user_id).items.push({
+        id: r.id,
+        type: r.kind === 'image' ? 'image' : 'text',
+        text: r.body || '',
+        caption: r.kind === 'image' ? r.body || '' : '',
+        imageUrl: img,
+        bg: r.bg_color || 'linear-gradient(135deg, #008069 0%, #00a884 100%)',
+        timestamp: new Date(r.created_at).getTime(),
+      })
+    }
+    return Array.from(grouped.values())
+  }, [])
+
+  const loadAllData = useCallback(
+    async (user) => {
+      setDataLoading(true)
       try {
-        const data = await apiRequest('/api/bootstrap', { token })
-        if (cancelled) return
-        const myId = data.profile.id
-        myIdRef.current = myId
-        setProfile(data.profile)
-        setContacts(data.contacts || [])
-        const normalizedChats = (data.chats || []).map((c) => normalizeChat(c, myId))
-        setChats(normalizedChats)
-        setStatuses(data.statuses || [])
-        setCalls(data.calls || [])
-        if (normalizedChats.length > 0 && !activeChatIdRef.current) {
-          setActiveChatId(normalizedChats[0].id)
+        const myProfRow = await ensureProfile(user)
+        const myAvatarUrl = myProfRow?.avatar_path
+          ? await getSignedMediaUrl('avatars', myProfRow.avatar_path)
+          : null
+
+        const myProfileObj = {
+          id: user.id,
+          name: myProfRow?.display_name || myProfRow?.username || 'Me',
+          username: myProfRow?.username || '',
+          phone: user.email || '',
+          about: myProfRow?.about || 'Hey there! I am using Apex Chat.',
+          avatarUrl: myAvatarUrl,
+          avatarColor: colorForId(user.id),
         }
-        setAuthLoading(false)
+        setProfile(myProfileObj)
 
-        socket = io(API_BASE || window.location.origin, {
-          auth: { token },
-          transports: ['websocket', 'polling'],
-        })
-        socketRef.current = socket
+        const { data: allProfiles } = await supabase
+          .from('profiles')
+          .select('*')
+          .neq('id', user.id)
+          .order('display_name', { ascending: true })
 
-        socket.on('presence:update', ({ userId, online, lastSeen }) => {
-          setContacts((prev) =>
-            prev.map((c) => (c.id === userId ? { ...c, online, lastSeen } : c))
-          )
-        })
+        const mappedContacts = await Promise.all(
+          (allProfiles || []).map(async (p) => ({
+            id: p.id,
+            name: p.display_name || p.username,
+            username: p.username,
+            phone: `@${p.username}`,
+            about: p.about || 'Hey there! I am using Apex Chat.',
+            avatarUrl: p.avatar_path ? await getSignedMediaUrl('avatars', p.avatar_path) : null,
+            avatarColor: colorForId(p.id),
+            online: false,
+            lastSeen: new Date(p.created_at).getTime(),
+          }))
+        )
+        setContacts(mappedContacts)
 
-        socket.on('contact:new', (user) => {
-          if (user.id === myIdRef.current) return
-          setContacts((prev) =>
-            prev.some((c) => c.id === user.id) ? prev : [...prev, user]
-          )
-        })
+        const profilesMap = { [user.id]: myProfileObj }
+        mappedContacts.forEach((c) => { profilesMap[c.id] = c })
 
-        socket.on('contact:update', (user) => {
-          if (user.id === myIdRef.current) {
-            setProfile(user)
-          } else {
-            setContacts((prev) => prev.map((c) => (c.id === user.id ? user : c)))
-          }
-        })
+        // Load direct chats via get_inbox RPC
+        const [{ data: dmRows }, { data: grpRows }] = await Promise.all([
+          supabase.rpc('get_inbox'),
+          supabase.rpc('get_conversations', { kind_filter: 'group' }),
+        ])
 
-        socket.on('chat:upsert', (rawChat) => {
-          if (!rawChat) return
-          const norm = normalizeChat(rawChat, myIdRef.current)
-          socket.emit('chat:join', { chatId: norm.id })
-          setChats((prev) => {
-            const exists = prev.some((c) => c.id === norm.id)
-            if (exists) return prev.map((c) => (c.id === norm.id ? norm : c))
-            return [norm, ...prev]
+        const dmChats = await Promise.all(
+          (dmRows || []).map(async (r) => {
+            const otherReadMs = r.other_last_read_at
+              ? new Date(r.other_last_read_at).getTime()
+              : 0
+            const msgs = await loadMessagesForChat(r.conversation_id, user.id, otherReadMs)
+            const avatarUrl = r.other_avatar_path
+              ? await getSignedMediaUrl('avatars', r.other_avatar_path)
+              : null
+            return {
+              id: r.conversation_id,
+              type: 'direct',
+              contactId: r.other_id,
+              name: r.other_display_name || r.other_username,
+              avatarUrl,
+              avatarColor: colorForId(r.other_id),
+              memberIds: ['me', r.other_id],
+              admins: [],
+              pinned: false,
+              muted: false,
+              archived: false,
+              favorite: false,
+              unreadCount: Number(r.unread_count || 0),
+              disappearing: false,
+              draft: '',
+              messages: msgs,
+            }
           })
-        })
+        )
 
-        socket.on('chat:cleared', ({ chatId }) => {
-          setChats((prev) =>
-            prev.map((c) => (c.id === chatId ? { ...c, messages: [] } : c))
-          )
-        })
+        const groupChats = await Promise.all(
+          (grpRows || []).map(async (g) => {
+            const msgs = await loadMessagesForChat(g.conversation_id, user.id, 0)
+            return {
+              id: g.conversation_id,
+              type: 'group',
+              contactId: null,
+              name: g.title || 'Group',
+              description: `${g.member_count || 0} members`,
+              avatarUrl: null,
+              avatarColor: colorForId(g.conversation_id),
+              memberIds: ['me'],
+              admins: ['me'],
+              pinned: false,
+              muted: false,
+              archived: false,
+              favorite: false,
+              unreadCount: Number(g.unread_count || 0),
+              disappearing: false,
+              draft: '',
+              messages: msgs,
+            }
+          })
+        )
 
-        socket.on('message:new', ({ chatId, message, senderName }) => {
-          const myId = myIdRef.current
-          const norm = normalizeMessage(message, myId)
-          const isMine = norm.senderId === 'me'
-          const viewingThisChat = activeChatIdRef.current === chatId && !document.hidden
+        const combined = [...dmChats, ...groupChats]
+        setChats(combined)
+        if (combined.length > 0 && !activeChatIdRef.current) {
+          setActiveChatId(combined[0].id)
+        }
 
-          setChats((prev) =>
-            prev.map((c) => {
-              if (c.id !== chatId) return c
-              if (c.messages.some((m) => m.id === norm.id)) return c
+        const stList = await loadStatuses(profilesMap)
+        setStatuses(stList)
+
+        // Optional call logs table (won't error if not yet created in Supabase)
+        const { data: callRows } = await supabase
+          .from('apex_calls')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(30)
+        if (callRows) {
+          setCalls(
+            callRows.map((cl) => {
+              const otherId = cl.caller_id === user.id ? cl.callee_id : cl.caller_id
+              const other = profilesMap[otherId]
+              const m = Math.floor((cl.duration_sec || 0) / 60)
+              const s = (cl.duration_sec || 0) % 60
               return {
-                ...c,
-                archived: false,
-                unreadCount: isMine || viewingThisChat ? 0 : (c.unreadCount || 0) + 1,
-                messages: [...c.messages, norm],
+                id: cl.id,
+                contactId: otherId,
+                name: other?.name || 'User',
+                avatarUrl: other?.avatarUrl || null,
+                avatarColor: other?.avatarColor || colorForId(otherId),
+                type: cl.call_type,
+                direction: cl.caller_id === user.id ? 'outgoing' : 'incoming',
+                missed: Boolean(cl.missed),
+                duration: cl.duration_sec > 0 ? `${m}:${s < 10 ? '0' : ''}${s}` : '',
+                timestamp: new Date(cl.created_at).getTime(),
               }
             })
           )
+        }
+      } finally {
+        setDataLoading(false)
+      }
+    },
+    [ensureProfile, loadMessagesForChat, loadStatuses]
+  )
 
-          if (!isMine && norm.type !== 'call') {
+  // Load data & subscribe to Supabase Realtime when signed in
+  useEffect(() => {
+    const user = session?.user
+    if (!user) return
+
+    const t = setTimeout(() => {
+      loadAllData(user)
+    }, 0)
+
+    // 1. Global Presence
+    const presenceCh = supabase.channel('apex:presence', {
+      config: { presence: { key: user.id } },
+    })
+    presenceCh
+      .on('presence', { event: 'sync' }, () => {
+        const state = presenceCh.presenceState()
+        setOnlineIds(new Set(Object.keys(state)))
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await presenceCh.track({ user_id: user.id, online_at: new Date().toISOString() })
+        }
+      })
+
+    // 2. Realtime Postgres Changes for messages
+    const msgCh = supabase
+      .channel('apex:messages')
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages' },
+        async (payload) => {
+          const row = payload.new
+          const mapped = await mapDbMessage(row, user.id, 0)
+          const isMine = mapped.senderId === 'me'
+          const viewing = activeChatIdRef.current === row.conversation_id && !document.hidden
+
+          setChats((prev) => {
+            const exists = prev.some((c) => c.id === row.conversation_id)
+            if (!exists) {
+              loadAllData(user)
+              return prev
+            }
+            return prev.map((c) => {
+              if (c.id !== row.conversation_id) return c
+              if (c.messages.some((m) => m.id === mapped.id)) return c
+              return {
+                ...c,
+                unreadCount: isMine || viewing ? 0 : (c.unreadCount || 0) + 1,
+                messages: [...c.messages, mapped],
+              }
+            })
+          })
+
+          if (!isMine) {
             if (soundRef.current) playChime('receive')
-            if (viewingThisChat) {
-              socket.emit('receipt:read', { chatId })
+            if (viewing) {
+              supabase.rpc('mark_read', { conv: row.conversation_id })
             } else {
+              const sender = contactsRef.current.find((c) => c.id === row.sender_id)
               showLocalNotification({
-                title: senderName || 'New message on Apex Chat',
-                body:
-                  norm.type === 'image'
-                    ? 'Sent a photo'
-                    : norm.type === 'audio'
-                      ? 'Sent a voice message'
-                      : norm.type === 'document'
-                        ? `Sent ${norm.fileName}`
-                        : norm.type === 'poll'
-                          ? `Poll: ${norm.question}`
-                          : norm.text,
-                chatId,
+                title: sender?.name || 'New message on Apex Chat',
+                body: mapped.type === 'image' ? 'Sent a photo' : mapped.text,
+                chatId: row.conversation_id,
               })
             }
           }
-        })
-
-        socket.on('typing:update', ({ chatId, userId, isTyping }) => {
-          if (userId === myIdRef.current) return
-          setTypingMap((prev) => {
-            const nextSet = new Set(prev[chatId] || [])
-            if (isTyping) nextSet.add(userId)
-            else nextSet.delete(userId)
-            return { ...prev, [chatId]: nextSet }
-          })
-        })
-
-        socket.on('receipt:read', ({ chatId }) => {
-          setChats((prev) =>
-            prev.map((c) =>
-              c.id === chatId
-                ? {
-                    ...c,
-                    messages: c.messages.map((m) =>
-                      m.senderId === 'me' ? { ...m, status: 'read' } : m
-                    ),
-                  }
-                : c
-            )
-          )
-        })
-
-        socket.on('message:reactions', ({ chatId, messageId, reactions }) => {
-          const myId = myIdRef.current
-          const normReactions = (reactions || []).map((r) => ({
-            ...r,
-            by: (r.by || []).map((id) => (id === myId ? 'me' : id)),
-          }))
-          setChats((prev) =>
-            prev.map((c) =>
-              c.id === chatId
-                ? {
-                    ...c,
-                    messages: c.messages.map((m) =>
-                      m.id === messageId ? { ...m, reactions: normReactions } : m
-                    ),
-                  }
-                : c
-            )
-          )
-        })
-
-        socket.on('message:edited', ({ chatId, messageId, text }) => {
-          setChats((prev) =>
-            prev.map((c) =>
-              c.id === chatId
-                ? {
-                    ...c,
-                    messages: c.messages.map((m) =>
-                      m.id === messageId ? { ...m, text, edited: true } : m
-                    ),
-                  }
-                : c
-            )
-          )
-        })
-
-        socket.on('message:deleted', ({ chatId, messageId }) => {
-          setChats((prev) =>
-            prev.map((c) =>
-              c.id === chatId
-                ? {
-                    ...c,
-                    messages: c.messages.map((m) =>
-                      m.id === messageId
-                        ? { ...m, deleted: true, reactions: [], starred: false }
-                        : m
-                    ),
-                  }
-                : c
-            )
-          )
-        })
-
-        socket.on('message:starred', ({ chatId, messageId, starred }) => {
-          setChats((prev) =>
-            prev.map((c) =>
-              c.id === chatId
-                ? {
-                    ...c,
-                    messages: c.messages.map((m) =>
-                      m.id === messageId ? { ...m, starred } : m
-                    ),
-                  }
-                : c
-            )
-          )
-        })
-
-        socket.on('poll:updated', ({ chatId, messageId, options }) => {
-          const myId = myIdRef.current
-          const normOpts = options.map((o) => ({
-            ...o,
-            votes: (o.votes || []).map((id) => (id === myId ? 'me' : id)),
-          }))
-          setChats((prev) =>
-            prev.map((c) =>
-              c.id === chatId
-                ? {
-                    ...c,
-                    messages: c.messages.map((m) =>
-                      m.id === messageId ? { ...m, options: normOpts } : m
-                    ),
-                  }
-                : c
-            )
-          )
-        })
-
-        socket.on('status:updated', ({ statuses: list }) => {
-          setStatuses(list || [])
-        })
-
-        socket.on('calls:updated', ({ calls: list }) => {
-          setCalls(list || [])
-        })
-
-        // ===== WebRTC Incoming Signaling =====
-        socket.on('webrtc:incoming', ({ callId, fromUser, callType, offer }) => {
-          if (soundRef.current) playChime('call')
-          setCallPhase('incoming')
-          setActiveCall({
-            callId,
-            contactId: fromUser.id,
-            name: fromUser.name,
-            avatarUrl: fromUser.avatarUrl,
-            avatarColor: fromUser.avatarColor,
-            type: callType,
-            offer,
-          })
-          showLocalNotification({
-            title: `Incoming ${callType} call`,
-            body: `${fromUser.name} is calling you on Apex Chat`,
-            tag: `call-${callId}`,
-          })
-        })
-
-        socket.on('webrtc:answer', async ({ answer }) => {
-          if (pcRef.current && answer) {
-            await pcRef.current.setRemoteDescription(new RTCSessionDescription(answer))
-            setCallPhase('connected')
-          }
-        })
-
-        socket.on('webrtc:ice', async ({ candidate }) => {
-          if (pcRef.current && candidate) {
-            try {
-              await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate))
-            } catch {
-              // ignore late ICE candidates
-            }
-          }
-        })
-
-        socket.on('webrtc:rejected', () => {
-          cleanupMediaAndPc()
-          setActiveCall(null)
-          showToast('Call declined')
-        })
-
-        socket.on('webrtc:hangup', () => {
-          cleanupMediaAndPc()
-          setActiveCall(null)
-          showToast('Call ended')
-        })
-      } catch {
-        if (!cancelled) {
-          setToken(null)
-          setAuthToken(null)
-          setAuthLoading(false)
         }
-      }
-    }
+      )
+      .subscribe()
 
-    connect()
+    // 3. WebRTC Signaling channel for this user
+    const rtcCh = supabase
+      .channel(`rtc:${user.id}`)
+      .on('broadcast', { event: 'offer' }, ({ payload }) => {
+        if (soundRef.current) playChime('call')
+        setCallPhase('incoming')
+        setActiveCall({
+          callId: payload.callId,
+          contactId: payload.fromUser.id,
+          name: payload.fromUser.name,
+          avatarUrl: payload.fromUser.avatarUrl,
+          avatarColor: payload.fromUser.avatarColor,
+          type: payload.callType,
+          offer: payload.offer,
+        })
+        showLocalNotification({
+          title: `Incoming ${payload.callType} call`,
+          body: `${payload.fromUser.name} is calling you on Apex Chat`,
+          tag: `call-${payload.callId}`,
+        })
+      })
+      .on('broadcast', { event: 'answer' }, async ({ payload }) => {
+        if (pcRef.current && payload.answer) {
+          await pcRef.current.setRemoteDescription(new RTCSessionDescription(payload.answer))
+          setCallPhase('connected')
+        }
+      })
+      .on('broadcast', { event: 'ice' }, async ({ payload }) => {
+        if (pcRef.current && payload.candidate) {
+          try {
+            await pcRef.current.addIceCandidate(new RTCIceCandidate(payload.candidate))
+          } catch {
+            // ignore late ICE
+          }
+        }
+      })
+      .on('broadcast', { event: 'reject' }, () => {
+        cleanupMediaAndPc()
+        setActiveCall(null)
+        showToast('Call declined')
+      })
+      .on('broadcast', { event: 'hangup' }, () => {
+        cleanupMediaAndPc()
+        setActiveCall(null)
+        showToast('Call ended')
+      })
+      .subscribe()
+    rtcChannelRef.current = rtcCh
 
     return () => {
-      cancelled = true
-      if (socket) {
-        socket.disconnect()
-        socketRef.current = null
-      }
+      clearTimeout(t)
+      supabase.removeChannel(presenceCh)
+      supabase.removeChannel(msgCh)
+      supabase.removeChannel(rtcCh)
+      rtcChannelRef.current = null
       cleanupMediaAndPc()
     }
-  }, [token, cleanupMediaAndPc, showToast])
+  }, [session?.user, loadAllData, cleanupMediaAndPc, showToast])
+
+  // Subscribe to typing broadcast on active chat
+  useEffect(() => {
+    if (!activeChatId || !session?.user) return
+    const channelsMap = chatChannelsRef.current
+    const chName = `chat:${activeChatId}`
+    if (channelsMap.has(chName)) return
+
+    const ch = supabase
+      .channel(chName)
+      .on('broadcast', { event: 'typing' }, ({ payload }) => {
+        if (payload.userId === session.user.id) return
+        setTypingMap((prev) => {
+          const nextSet = new Set(prev[activeChatId] || [])
+          if (payload.isTyping) nextSet.add(payload.userId)
+          else nextSet.delete(payload.userId)
+          return { ...prev, [activeChatId]: nextSet }
+        })
+      })
+      .subscribe()
+
+    channelsMap.set(chName, ch)
+
+    return () => {
+      supabase.removeChannel(ch)
+      channelsMap.delete(chName)
+    }
+  }, [activeChatId, session?.user])
+
+  const contactsWithPresence = useMemo(
+    () => contacts.map((c) => ({ ...c, online: onlineIds.has(c.id) })),
+    [contacts, onlineIds]
+  )
 
   const contactsMap = useMemo(() => {
     const map = {}
-    contacts.forEach((c) => { map[c.id] = c })
+    contactsWithPresence.forEach((c) => { map[c.id] = c })
     if (profile) map[profile.id] = profile
     return map
-  }, [contacts, profile])
+  }, [contactsWithPresence, profile])
 
   const activeChat = useMemo(
     () => chats.find((c) => c.id === activeChatId) || null,
@@ -597,19 +699,9 @@ export function App() {
     return count
   }, [chats])
 
-  const handleAuthenticated = (newToken, user) => {
-    setToken(newToken)
-    setProfile(user)
-    setAuthLoading(true)
-    setAuthToken(newToken)
-  }
-
-  const handleLogout = () => {
-    socketRef.current?.disconnect()
-    socketRef.current = null
+  const handleLogout = async () => {
     cleanupMediaAndPc()
-    setToken(null)
-    setAuthToken(null)
+    await supabase.auth.signOut()
     setProfile(null)
     setChats([])
     setContacts([])
@@ -628,84 +720,128 @@ export function App() {
     setChats((prev) =>
       prev.map((c) => (c.id === chatId ? { ...c, unreadCount: 0 } : c))
     )
-    socketRef.current?.emit('receipt:read', { chatId })
+    supabase.rpc('mark_read', { conv: chatId })
   }
 
-  const emitMessage = (chatId, payload) => {
-    if (!socketRef.current) return
-    if (soundRef.current && payload.type !== 'call') playChime('send')
-    socketRef.current.emit('message:send', { chatId, ...payload }, (res) => {
-      if (res?.error) showToast(res.error)
+  const broadcastTyping = (chatId, isTyping) => {
+    const ch = chatChannelsRef.current.get(`chat:${chatId}`)
+    if (ch && profile) {
+      ch.send({ type: 'broadcast', event: 'typing', payload: { userId: profile.id, isTyping } })
+    }
+  }
+
+  const handleSendText = async (chatId, text) => {
+    if (!session?.user) return
+    broadcastTyping(chatId, false)
+    if (soundRef.current) playChime('send')
+    const { error } = await supabase.from('messages').insert({
+      conversation_id: chatId,
+      sender_id: session.user.id,
+      kind: 'text',
+      body: text,
     })
+    if (error) showToast(error.message)
   }
 
-  const handleSendText = (chatId, text, replyToId = null) => {
-    socketRef.current?.emit('typing:stop', { chatId })
-    emitMessage(chatId, { type: 'text', text, replyToId })
-  }
-
-  const handleSendImage = (chatId, imageUrl, caption = '') => {
-    emitMessage(chatId, { type: 'image', imageUrl, caption })
-    showToast('Photo sent')
+  const handleSendImage = async (chatId, dataUrl, caption = '') => {
+    if (!session?.user) return
+    try {
+      const res = await fetch(dataUrl)
+      const blob = await res.blob()
+      const file = new File([blob], `${caption || 'photo'}.jpg`, { type: blob.type || 'image/jpeg' })
+      const path = await uploadChatMedia(session.user.id, file)
+      const { error } = await supabase.from('messages').insert({
+        conversation_id: chatId,
+        sender_id: session.user.id,
+        kind: 'image',
+        body: caption || '',
+        media_path: path,
+        media_type: file.type,
+        media_size: file.size,
+      })
+      if (error) throw error
+      showToast('Photo sent')
+    } catch (err) {
+      showToast(err.message || 'Failed to send photo')
+    }
   }
 
   const handleSendDocument = (chatId, fileName, fileSize) => {
-    emitMessage(chatId, { type: 'document', fileName, fileSize })
-    showToast(`Sent ${fileName}`)
+    handleSendText(chatId, `Document: ${fileName} (${fileSize})`)
   }
 
   const handleSendAudio = (chatId, duration) => {
-    emitMessage(chatId, {
-      type: 'audio',
-      duration,
-      waveform: generateWaveform(Date.now() % 997, 30),
-    })
-    showToast('Voice note sent')
+    handleSendText(chatId, `Voice message (${formatDuration(duration)})`)
   }
 
   const handleCreatePoll = (question, optionTexts) => {
     if (!pollChatId) return
-    emitMessage(pollChatId, { type: 'poll', question, options: optionTexts })
-    showToast('Poll created')
+    handleSendText(pollChatId, `Poll: ${question}\n${optionTexts.map((o, i) => `${i + 1}. ${o}`).join('\n')}`)
+    showToast('Poll sent')
   }
 
-  const handleVotePoll = (chatId, messageId, optionId) => {
-    socketRef.current?.emit('poll:vote', { chatId, messageId, optionId })
+  const handleReact = (chatId, msgId, emoji) => {
+    setChats((prev) =>
+      prev.map((c) => {
+        if (c.id !== chatId) return c
+        return {
+          ...c,
+          messages: c.messages.map((m) => {
+            if (m.id !== msgId) return m
+            const list = m.reactions ? [...m.reactions] : []
+            const idx = list.findIndex((r) => r.emoji === emoji)
+            if (idx >= 0) {
+              const target = list[idx]
+              const hasMe = target.by.includes('me')
+              const nextBy = hasMe ? target.by.filter((id) => id !== 'me') : [...target.by, 'me']
+              if (nextBy.length === 0) list.splice(idx, 1)
+              else list[idx] = { ...target, by: nextBy }
+            } else {
+              list.push({ emoji, by: ['me'] })
+            }
+            return { ...m, reactions: list }
+          }),
+        }
+      })
+    )
   }
 
-  const handleReact = (chatId, messageId, emoji) => {
-    socketRef.current?.emit('message:react', { chatId, messageId, emoji })
+  const handleStar = (chatId, msgId) => {
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id === chatId
+          ? { ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, starred: !m.starred } : m)) }
+          : c
+      )
+    )
   }
 
-  const handleStar = (chatId, messageId) => {
-    socketRef.current?.emit('message:star', { chatId, messageId })
-  }
-
-  const handleEditSave = (chatId, messageId, newText) => {
-    socketRef.current?.emit('message:edit', { chatId, messageId, text: newText })
+  const handleEditSave = (chatId, msgId, newText) => {
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id === chatId
+          ? { ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, text: newText, edited: true } : m)) }
+          : c
+      )
+    )
     showToast('Message updated')
   }
 
-  const handleDeleteMessage = (chatId, messageId) => {
-    socketRef.current?.emit('message:delete', { chatId, messageId })
+  const handleDeleteMessage = (chatId, msgId) => {
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id === chatId
+          ? { ...c, messages: c.messages.map((m) => (m.id === msgId ? { ...m, deleted: true, reactions: [], starred: false } : m)) }
+          : c
+      )
+    )
     showToast('Message deleted')
   }
 
   const handleConfirmForward = (targetChatId, message) => {
-    emitMessage(targetChatId, {
-      type: message.type,
-      text: message.text,
-      caption: message.caption,
-      imageUrl: message.imageUrl,
-      fileName: message.fileName,
-      fileSize: message.fileSize,
-      duration: message.duration,
-      waveform: message.waveform,
-      forwarded: true,
-    })
+    handleSendText(targetChatId, message.text || message.caption || 'Forwarded message')
     setActiveChatId(targetChatId)
     setMobileShowChat(true)
-    showToast('Message forwarded')
   }
 
   const handleCopy = (text) => {
@@ -714,114 +850,91 @@ export function App() {
   }
 
   const handleDraftChange = (chatId, value) => {
-    setChats((prev) =>
-      prev.map((c) => (c.id === chatId ? { ...c, draft: value } : c))
-    )
-    if (socketRef.current) {
-      socketRef.current.emit(value ? 'typing:start' : 'typing:stop', { chatId })
-      clearTimeout(typingStopTimerRef.current)
-      if (value) {
-        typingStopTimerRef.current = setTimeout(() => {
-          socketRef.current?.emit('typing:stop', { chatId })
-        }, 2500)
-      }
+    setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, draft: value } : c)))
+    broadcastTyping(chatId, Boolean(value))
+    clearTimeout(typingStopTimerRef.current)
+    if (value) {
+      typingStopTimerRef.current = setTimeout(() => broadcastTyping(chatId, false), 2500)
     }
   }
 
-  const handleChatAction = async (chatId, action) => {
-    const target = chats.find((c) => c.id === chatId)
-    if (!target) return
-
-    if (action === 'pin' || action === 'mute' || action === 'favorite' || action === 'archive' || action === 'disappearing') {
-      const key =
-        action === 'pin'
-          ? 'pinned'
-          : action === 'mute'
-            ? 'muted'
-            : action === 'favorite'
-              ? 'favorite'
-              : action === 'archive'
-                ? 'archived'
-                : 'disappearing'
-      const nextVal = !target[key]
-      setChats((prev) =>
-        prev.map((c) => (c.id === chatId ? { ...c, [key]: nextVal } : c))
-      )
-      await apiRequest(`/api/chats/${chatId}/prefs`, {
-        method: 'PATCH',
-        body: { [key]: nextVal },
-      }).catch(() => {})
-      showToast(`Updated ${key}`)
-    } else if (action === 'markRead' || action === 'markUnread') {
-      const unreadCount = action === 'markRead' ? 0 : 1
-      setChats((prev) =>
-        prev.map((c) => (c.id === chatId ? { ...c, unreadCount } : c))
-      )
-      await apiRequest(`/api/chats/${chatId}/prefs`, {
-        method: 'PATCH',
-        body: { unreadCount },
-      }).catch(() => {})
+  const handleChatAction = (chatId, action) => {
+    const keyMap = { pin: 'pinned', mute: 'muted', favorite: 'favorite', archive: 'archived', disappearing: 'disappearing' }
+    if (keyMap[action]) {
+      const k = keyMap[action]
+      setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, [k]: !c[k] } : c)))
+    } else if (action === 'markRead') {
+      setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, unreadCount: 0 } : c)))
+      supabase.rpc('mark_read', { conv: chatId })
+    } else if (action === 'markUnread') {
+      setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, unreadCount: 1 } : c)))
     } else if (action === 'clear') {
-      await apiRequest(`/api/chats/${chatId}/clear`, { method: 'POST' }).catch(() => {})
-      showToast('Messages cleared')
+      setChats((prev) => prev.map((c) => (c.id === chatId ? { ...c, messages: [] } : c)))
     } else if (action === 'delete') {
-      await apiRequest(`/api/chats/${chatId}`, { method: 'DELETE' }).catch(() => {})
       setChats((prev) => prev.filter((c) => c.id !== chatId))
-      if (activeChatId === chatId) {
-        setActiveChatId(null)
-        setDrawerMode(null)
-      }
-      showToast('Chat deleted')
+      if (activeChatId === chatId) setActiveChatId(null)
     }
   }
 
-  const handleMarkAllRead = async () => {
+  const handleMarkAllRead = () => {
+    chats.forEach((c) => {
+      if (c.unreadCount > 0) supabase.rpc('mark_read', { conv: c.id })
+    })
     setChats((prev) => prev.map((c) => ({ ...c, unreadCount: 0 })))
-    await apiRequest('/api/chats/mark-all-read', { method: 'POST' }).catch(() => {})
     showToast('All chats marked as read')
   }
 
   const handleStartDirectChat = async (contactId) => {
     try {
-      const { chat } = await apiRequest('/api/chats/direct', {
-        method: 'POST',
-        body: { contactId },
-      })
-      const norm = normalizeChat(chat, profile.id)
-      setChats((prev) =>
-        prev.some((c) => c.id === norm.id)
-          ? prev.map((c) => (c.id === norm.id ? norm : c))
-          : [norm, ...prev]
-      )
-      setActiveChatId(norm.id)
+      const { data: convId, error } = await supabase.rpc('create_dm', { other_user: contactId })
+      if (error) throw error
+      const existing = chats.find((c) => c.id === convId)
+      if (!existing && session?.user) {
+        await loadAllData(session.user)
+      }
+      setActiveChatId(convId)
       setActiveTab('chats')
       setMobileShowChat(true)
     } catch (err) {
-      showToast(err.message)
+      showToast(err.message || 'Could not start chat')
     }
   }
 
   const handleCreateGroup = async (groupName, memberIds) => {
     try {
-      const { chat } = await apiRequest('/api/chats/group', {
-        method: 'POST',
-        body: { name: groupName, memberIds },
+      const { data: convId, error } = await supabase.rpc('create_group', {
+        title: groupName,
+        member_ids: memberIds,
       })
-      const norm = normalizeChat(chat, profile.id)
-      setChats((prev) => [norm, ...prev.filter((c) => c.id !== norm.id)])
-      setActiveChatId(norm.id)
+      if (error) throw error
+      if (session?.user) await loadAllData(session.user)
+      setActiveChatId(convId)
       setActiveTab('chats')
       setMobileShowChat(true)
       showToast(`Group "${groupName}" created`)
     } catch (err) {
-      showToast(err.message)
+      showToast(err.message || 'Could not create group')
     }
   }
 
-  // ===== Live WebRTC Call Controls =====
+  // ===== Live WebRTC Call Controls (Supabase Broadcast Signaling) =====
+  const logCall = async (contactId, type, durationSec) => {
+    if (!session?.user) return
+    await supabase
+      .from('apex_calls')
+      .insert({
+        caller_id: session.user.id,
+        callee_id: contactId,
+        call_type: type === 'video' ? 'video' : 'voice',
+        missed: durationSec === 0,
+        duration_sec: Math.max(0, Math.floor(durationSec || 0)),
+      })
+      .then(() => {}, () => {})
+  }
+
   const handleStartCall = async (contactId, type = 'voice') => {
-    const contact = contacts.find((c) => c.id === contactId) || contacts[0]
-    if (!contact) return
+    const contact = contactsWithPresence.find((c) => c.id === contactId) || contactsWithPresence[0]
+    if (!contact || !profile) return
     const callId = uid('call')
     if (settings.sound) playChime('call')
     setCallPhase('calling')
@@ -844,11 +957,16 @@ export function App() {
       offerToReceiveVideo: type === 'video',
     })
     await pc.setLocalDescription(offer)
-    socketRef.current?.emit('webrtc:offer', {
-      toUserId: contact.id,
+    await sendRtcSignal(contact.id, 'offer', {
       callId,
       callType: type,
       offer,
+      fromUser: {
+        id: profile.id,
+        name: profile.name,
+        avatarUrl: profile.avatarUrl,
+        avatarColor: profile.avatarColor,
+      },
     })
   }
 
@@ -863,30 +981,19 @@ export function App() {
       await pc.setRemoteDescription(new RTCSessionDescription(call.offer))
       const answer = await pc.createAnswer()
       await pc.setLocalDescription(answer)
-      socketRef.current?.emit('webrtc:answer', {
-        toUserId: call.contactId,
-        callId: call.callId,
-        answer,
-      })
+      await sendRtcSignal(call.contactId, 'answer', { callId: call.callId, answer })
     }
   }
 
-  const handleRejectCall = (call) => {
-    socketRef.current?.emit('webrtc:reject', {
-      toUserId: call.contactId,
-      callId: call.callId,
-    })
+  const handleRejectCall = async (call) => {
+    await sendRtcSignal(call.contactId, 'reject', { callId: call.callId })
     cleanupMediaAndPc()
     setActiveCall(null)
   }
 
-  const handleHangUp = (call, durationSec) => {
-    socketRef.current?.emit('webrtc:hangup', {
-      toUserId: call.contactId,
-      callId: call.callId,
-      callType: call.type,
-      durationSec,
-    })
+  const handleHangUp = async (call, durationSec) => {
+    await sendRtcSignal(call.contactId, 'hangup', { callId: call.callId })
+    await logCall(call.contactId, call.type, durationSec)
     cleanupMediaAndPc()
     setActiveCall(null)
     showToast(durationSec > 0 ? `Call ended (${formatDuration(durationSec)})` : 'Call ended')
@@ -905,48 +1012,52 @@ export function App() {
   }
 
   const handlePostMyStatus = async (text, bg) => {
-    try {
-      const { statuses: list } = await apiRequest('/api/statuses', {
-        method: 'POST',
-        body: { type: 'text', text, bg },
-      })
-      setStatuses(list || [])
-      showToast('Status update posted')
-    } catch (err) {
-      showToast(err.message)
+    if (!session?.user) return
+    const { error } = await supabase.from('statuses').insert({
+      user_id: session.user.id,
+      kind: 'text',
+      body: text,
+      bg_color: bg,
+    })
+    if (error) {
+      showToast(error.message)
+      return
     }
+    const list = await loadStatuses(contactsMap)
+    setStatuses(list)
+    showToast('Status update posted')
   }
 
   const handleViewStatus = (st) => {
     setViewingStatus(st)
     if (st.contactId !== profile?.id) {
-      setStatuses((prev) =>
-        prev.map((s) => (s.id === st.id ? { ...s, viewed: true } : s))
-      )
+      setStatuses((prev) => prev.map((s) => (s.id === st.id ? { ...s, viewed: true } : s)))
     }
   }
 
   const handleReplyToStatus = async (contactId, text) => {
-    const existing = chats.find((c) => c.type === 'direct' && c.contactId === contactId)
-    if (existing) {
-      handleSelectChat(existing.id)
-      handleSendText(existing.id, text)
-    } else {
-      await handleStartDirectChat(contactId)
-    }
+    await handleStartDirectChat(contactId)
+    const { data: convId } = await supabase.rpc('create_dm', { other_user: contactId })
+    if (convId) await handleSendText(convId, text)
   }
 
   const handleUpdateProfile = async (patch) => {
-    try {
-      const { user } = await apiRequest('/api/profile', {
-        method: 'PATCH',
-        body: patch,
-      })
-      setProfile(user)
-      showToast('Profile saved')
-    } catch (err) {
-      showToast(err.message)
+    if (!session?.user) return
+    const dbPatch = {}
+    if (patch.name) dbPatch.display_name = patch.name
+    if (typeof patch.about === 'string') dbPatch.about = patch.about
+    if (Object.keys(dbPatch).length > 0) {
+      const { error } = await supabase
+        .from('profiles')
+        .update(dbPatch)
+        .eq('id', session.user.id)
+      if (error) {
+        showToast(error.message)
+        return
+      }
     }
+    setProfile((p) => ({ ...p, ...patch }))
+    showToast('Profile saved')
   }
 
   const handleRequestNotifications = async () => {
@@ -970,28 +1081,36 @@ export function App() {
     setActiveTab('chats')
     setMobileShowChat(true)
     setTimeout(() => {
-      document.getElementById(`msg-${msgId}`)?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center',
-      })
+      document.getElementById(`msg-${msgId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }, 120)
   }
 
-  if (!token) {
+  if (!authReady) {
+    return (
+      <div className="auth-page">
+        <div className="auth-card" style={{ textAlign: 'center', padding: 48 }}>
+          <Loader2 size={32} className="spin" style={{ color: 'var(--accent)' }} />
+          <p style={{ marginTop: 14, color: 'var(--text-secondary)' }}>Loading Apex Chat…</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (!session) {
     return (
       <>
-        <AuthScreen onAuthenticated={handleAuthenticated} />
+        <AuthScreen onAuthenticated={(s) => setSession(s)} />
         <Toast message={toast} />
       </>
     )
   }
 
-  if (authLoading || !profile) {
+  if (dataLoading && !profile) {
     return (
       <div className="auth-page">
         <div className="auth-card" style={{ textAlign: 'center', padding: 48 }}>
           <Loader2 size={32} className="spin" style={{ color: 'var(--accent)' }} />
-          <p style={{ marginTop: 14, color: 'var(--text-secondary)' }}>Connecting to Apex Chat…</p>
+          <p style={{ marginTop: 14, color: 'var(--text-secondary)' }}>Connecting to Supabase…</p>
         </div>
       </div>
     )
@@ -1014,10 +1133,8 @@ export function App() {
           starredCount={starredCount}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-          profile={profile}
-          onOpenStarred={() =>
-            setDrawerMode((m) => (m === 'starred' ? null : 'starred'))
-          }
+          profile={profile || { name: 'Me', avatarColor: '#008069' }}
+          onOpenStarred={() => setDrawerMode((m) => (m === 'starred' ? null : 'starred'))}
         />
 
         <aside className="sidebar-container">
@@ -1032,7 +1149,7 @@ export function App() {
             communities={communities}
             calls={calls}
             settings={settings}
-            profile={profile}
+            profile={profile || { name: 'Me', about: '', phone: '', avatarColor: '#008069' }}
             theme={theme}
             onSelectChat={handleSelectChat}
             onNewChat={() => setNewChatModal({ open: true, mode: 'direct' })}
@@ -1073,7 +1190,7 @@ export function App() {
           onForward={(msg) => setForwardMsg(msg)}
           onCopy={handleCopy}
           onDeleteMessage={handleDeleteMessage}
-          onVotePoll={handleVotePoll}
+          onVotePoll={() => showToast('Poll votes are local in this version')}
           onOpenImage={(url, caption) => setLightbox({ url, caption })}
           onDownloadDoc={(fileName) => showToast(`Downloaded ${fileName}`)}
           onDraftChange={handleDraftChange}
@@ -1086,7 +1203,7 @@ export function App() {
             chat={activeChat}
             chats={chats}
             contactsMap={contactsMap}
-            profile={profile}
+            profile={profile || { name: 'Me', about: '', avatarColor: '#008069' }}
             onClose={() => setDrawerMode(null)}
             onStartCall={handleStartCall}
             onChatAction={handleChatAction}
@@ -1121,7 +1238,7 @@ export function App() {
       <NewChatModal
         open={newChatModal.open}
         mode={newChatModal.mode}
-        contacts={contacts}
+        contacts={contactsWithPresence}
         onClose={() => setNewChatModal((s) => ({ ...s, open: false }))}
         onStartDirectChat={handleStartDirectChat}
         onCreateGroup={handleCreateGroup}

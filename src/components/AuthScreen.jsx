@@ -1,28 +1,61 @@
 import { useState } from 'react'
-import { Lock, Mail, Phone, User, KeyRound, ArrowRight, Loader2 } from 'lucide-react'
+import { Lock, Mail, User, AtSign, KeyRound, ArrowRight, Loader2 } from 'lucide-react'
 import { ApexLogo } from './ApexLogo'
-import { apiRequest } from '../utils/api'
+import { supabase, sanitizeUsername } from '../utils/supabase'
 
 export function AuthScreen({ onAuthenticated }) {
   const [mode, setMode] = useState('login') // 'login' | 'register'
-  const [name, setName] = useState('')
-  const [identifier, setIdentifier] = useState('')
+  const [displayName, setDisplayName] = useState('')
+  const [username, setUsername] = useState('')
+  const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [loading, setLoading] = useState(false)
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
+    setNotice('')
     setLoading(true)
+
     try {
-      const endpoint = mode === 'register' ? '/api/auth/register' : '/api/auth/login'
-      const payload =
-        mode === 'register'
-          ? { name: name.trim(), identifier: identifier.trim(), password }
-          : { identifier: identifier.trim(), password }
-      const data = await apiRequest(endpoint, { method: 'POST', body: payload, token: null })
-      onAuthenticated(data.token, data.user)
+      if (mode === 'register') {
+        const cleanUser = sanitizeUsername(username || displayName || email.split('@')[0])
+        if (cleanUser.length < 3) {
+          throw new Error('Username must be at least 3 characters (letters, numbers, underscores).')
+        }
+        const { data, error: signUpError } = await supabase.auth.signUp({
+          email: email.trim().toLowerCase(),
+          password,
+          options: {
+            data: {
+              display_name: displayName.trim() || cleanUser,
+              username: cleanUser,
+            },
+          },
+        })
+        if (signUpError) throw signUpError
+        if (!data.session) {
+          setNotice('Account created! Please check your email to confirm your account, then sign in.')
+          setMode('login')
+          return
+        }
+        // Upsert profile row
+        await supabase.from('profiles').upsert({
+          id: data.session.user.id,
+          username: cleanUser,
+          display_name: displayName.trim() || cleanUser,
+        })
+        onAuthenticated(data.session)
+      } else {
+        const { data, error: signInError } = await supabase.auth.signInWithPassword({
+          email: email.trim().toLowerCase(),
+          password,
+        })
+        if (signInError) throw signInError
+        onAuthenticated(data.session)
+      }
     } catch (err) {
       setError(err.message || 'Authentication failed')
     } finally {
@@ -42,7 +75,7 @@ export function AuthScreen({ onAuthenticated }) {
             <h1 className="auth-title">
               Apex <span className="accent-text">Chat</span>
             </h1>
-            <p className="auth-subtitle">Private real-time messaging and calls</p>
+            <p className="auth-subtitle">Powered by Supabase Auth, Realtime &amp; WebRTC</p>
           </div>
         </div>
 
@@ -55,6 +88,7 @@ export function AuthScreen({ onAuthenticated }) {
             onClick={() => {
               setMode('login')
               setError('')
+              setNotice('')
             }}
           >
             Sign in
@@ -67,6 +101,7 @@ export function AuthScreen({ onAuthenticated }) {
             onClick={() => {
               setMode('register')
               setError('')
+              setNotice('')
             }}
           >
             Create account
@@ -75,35 +110,54 @@ export function AuthScreen({ onAuthenticated }) {
 
         <form className="auth-form" onSubmit={handleSubmit}>
           {mode === 'register' && (
-            <label className="auth-field">
-              <span>Full name</span>
-              <div className="auth-input-wrap">
-                <User size={16} />
-                <input
-                  id="auth-name"
-                  type="text"
-                  placeholder="Enter your name"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  required
-                  maxLength={40}
-                />
-              </div>
-            </label>
+            <>
+              <label className="auth-field">
+                <span>Display name</span>
+                <div className="auth-input-wrap">
+                  <User size={16} />
+                  <input
+                    id="auth-name"
+                    type="text"
+                    placeholder="Enter your name"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    required
+                    maxLength={40}
+                  />
+                </div>
+              </label>
+
+              <label className="auth-field">
+                <span>Username</span>
+                <div className="auth-input-wrap">
+                  <AtSign size={16} />
+                  <input
+                    id="auth-username"
+                    type="text"
+                    placeholder="e.g. alex_morgan"
+                    value={username}
+                    onChange={(e) => setUsername(sanitizeUsername(e.target.value))}
+                    required
+                    minLength={3}
+                    maxLength={20}
+                  />
+                </div>
+              </label>
+            </>
           )}
 
           <label className="auth-field">
-            <span>Email or phone number</span>
+            <span>Email address</span>
             <div className="auth-input-wrap">
-              {identifier.includes('@') ? <Mail size={16} /> : <Phone size={16} />}
+              <Mail size={16} />
               <input
                 id="auth-identifier"
-                type="text"
-                placeholder="you@example.com or +2348035550192"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
+                type="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
                 required
-                autoComplete="username"
+                autoComplete="email"
               />
             </div>
           </label>
@@ -125,6 +179,16 @@ export function AuthScreen({ onAuthenticated }) {
             </div>
           </label>
 
+          {notice && (
+            <div
+              className="auth-error"
+              style={{ background: 'var(--accent-soft)', color: 'var(--accent-strong)' }}
+              role="status"
+            >
+              {notice}
+            </div>
+          )}
+
           {error && (
             <div className="auth-error" role="alert">
               {error}
@@ -145,7 +209,7 @@ export function AuthScreen({ onAuthenticated }) {
 
         <div className="auth-footer-note">
           <Lock size={13} />
-          <span>Passwords are salted and hashed with scrypt.</span>
+          <span>Secured by Supabase Auth with Row-Level Security.</span>
         </div>
       </div>
     </div>
