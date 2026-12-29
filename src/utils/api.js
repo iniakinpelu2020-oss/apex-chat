@@ -1,6 +1,7 @@
 // Lightweight API client for Apex Chat REST backend
 
 const TOKEN_KEY = 'apex_chat_token'
+export const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
 
 export function getToken() {
   try {
@@ -24,7 +25,8 @@ export async function apiRequest(path, { method = 'GET', body, token } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   if (authToken) headers.Authorization = `Bearer ${authToken}`
 
-  const res = await fetch(path, {
+  const url = path.startsWith('http') ? path : `${API_BASE}${path}`
+  const res = await fetch(url, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,

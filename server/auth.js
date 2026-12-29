@@ -1,6 +1,13 @@
 import crypto from 'node:crypto'
 
-const SECRET = process.env.JWT_SECRET || crypto.createHash('sha256').update('apex-chat-dev-secret-change-in-prod').digest('hex')
+const SECRET =
+  process.env.JWT_SECRET ||
+  (() => {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('[Apex Chat] Warning: JWT_SECRET is not set. Using ephemeral secret; tokens will reset on restart.')
+    }
+    return crypto.randomBytes(32).toString('hex')
+  })()
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex')

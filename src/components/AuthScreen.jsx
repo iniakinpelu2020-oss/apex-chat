@@ -1,7 +1,6 @@
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { Lock, Mail, Phone, User, KeyRound, ArrowRight, Loader2 } from 'lucide-react'
 import { ApexLogo } from './ApexLogo'
-import { Avatar } from './Avatar'
 import { apiRequest } from '../utils/api'
 
 export function AuthScreen({ onAuthenticated }) {
@@ -11,13 +10,6 @@ export function AuthScreen({ onAuthenticated }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const [demoUsers, setDemoUsers] = useState([])
-
-  useEffect(() => {
-    apiRequest('/api/auth/demo-users')
-      .then((res) => setDemoUsers(res.users || []))
-      .catch(() => setDemoUsers([]))
-  }, [])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -38,23 +30,6 @@ export function AuthScreen({ onAuthenticated }) {
     }
   }
 
-  const handleQuickLogin = async (email) => {
-    setError('')
-    setLoading(true)
-    try {
-      const data = await apiRequest('/api/auth/login', {
-        method: 'POST',
-        body: { identifier: email, password: 'password123' },
-        token: null,
-      })
-      onAuthenticated(data.token, data.user)
-    } catch (err) {
-      setError(err.message || 'Quick login failed')
-    } finally {
-      setLoading(false)
-    }
-  }
-
   return (
     <div className="auth-page">
       <div className="app-top-strip" aria-hidden="true" />
@@ -67,7 +42,7 @@ export function AuthScreen({ onAuthenticated }) {
             <h1 className="auth-title">
               Apex <span className="accent-text">Chat</span>
             </h1>
-            <p className="auth-subtitle">Real-time messaging with WebSockets &amp; live WebRTC calls</p>
+            <p className="auth-subtitle">Private real-time messaging and calls</p>
           </div>
         </div>
 
@@ -107,7 +82,7 @@ export function AuthScreen({ onAuthenticated }) {
                 <input
                   id="auth-name"
                   type="text"
-                  placeholder="e.g. Jordan Rivera"
+                  placeholder="Enter your name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   required
@@ -168,30 +143,9 @@ export function AuthScreen({ onAuthenticated }) {
           </button>
         </form>
 
-        {demoUsers.length > 0 && (
-          <div className="auth-demo-section">
-            <div className="auth-demo-label">Quick demo accounts (password: password123)</div>
-            <div className="auth-demo-grid">
-              {demoUsers.slice(0, 4).map((u) => (
-                <button
-                  key={u.id}
-                  id={`demo-login-${u.id}`}
-                  type="button"
-                  className="auth-demo-chip"
-                  disabled={loading}
-                  onClick={() => handleQuickLogin(u.email)}
-                >
-                  <Avatar name={u.name} color={u.avatarColor} size={28} />
-                  <span>{u.name.split(' ')[0]}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         <div className="auth-footer-note">
           <Lock size={13} />
-          <span>Sign in as two accounts in different browser tabs to test live chat &amp; calls.</span>
+          <span>Passwords are salted and hashed with scrypt.</span>
         </div>
       </div>
     </div>

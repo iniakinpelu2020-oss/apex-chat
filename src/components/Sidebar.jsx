@@ -13,7 +13,6 @@ import {
   VolumeX,
   CornerDownLeft,
   Eye,
-  RotateCcw,
   ShieldCheck,
   Pencil,
   UserPlus,
@@ -49,7 +48,6 @@ export function Sidebar({
   onStartCall,
   onUpdateSettings,
   onUpdateProfile,
-  onResetDemo,
   notificationPermission,
   onRequestNotifications,
   onLogout,
@@ -212,39 +210,48 @@ export function Sidebar({
         </header>
 
         <div className="sidebar-scroll">
-          {communities.map((comm) => (
-            <div key={comm.id} className="community-card">
-              <div className="community-card-head">
-                <div className="community-avatar" style={{ backgroundColor: comm.color }}>
-                  <Users size={22} color="#fff" />
-                </div>
-                <div className="chat-row-body">
-                  <div className="chat-row-name">{comm.name}</div>
-                  <div className="status-sub">{comm.memberCount} members</div>
-                </div>
-              </div>
-              <p className="community-desc">{comm.description}</p>
-              <div className="community-channels">
-                {comm.channels.map((ch) => (
-                  <button
-                    key={ch.id}
-                    className="community-channel-row"
-                    onClick={() => onSelectChat(ch.linkedChatId || ch.id)}
-                  >
-                    <div className="chat-row-body">
-                      <div className="channel-title">{ch.label}</div>
-                      <div className="status-sub">{ch.subtitle}</div>
-                    </div>
-                    {ch.unread > 0 ? (
-                      <span className="unread-pill tabular-nums">{ch.unread}</span>
-                    ) : (
-                      <ChevronRight size={16} className="meta-muted-icon" />
-                    )}
-                  </button>
-                ))}
-              </div>
+          {communities.length === 0 ? (
+            <div className="sidebar-empty">
+              <p className="sidebar-empty-title">No communities yet</p>
+              <button className="text-btn" onClick={onNewGroup}>
+                Create a group
+              </button>
             </div>
-          ))}
+          ) : (
+            communities.map((comm) => (
+              <div key={comm.id} className="community-card">
+                <div className="community-card-head">
+                  <div className="community-avatar" style={{ backgroundColor: comm.color }}>
+                    <Users size={22} color="#fff" />
+                  </div>
+                  <div className="chat-row-body">
+                    <div className="chat-row-name">{comm.name}</div>
+                    <div className="status-sub">{comm.memberCount} members</div>
+                  </div>
+                </div>
+                <p className="community-desc">{comm.description}</p>
+                <div className="community-channels">
+                  {comm.channels.map((ch) => (
+                    <button
+                      key={ch.id}
+                      className="community-channel-row"
+                      onClick={() => onSelectChat(ch.linkedChatId || ch.id)}
+                    >
+                      <div className="chat-row-body">
+                        <div className="channel-title">{ch.label}</div>
+                        <div className="status-sub">{ch.subtitle}</div>
+                      </div>
+                      {ch.unread > 0 ? (
+                        <span className="unread-pill tabular-nums">{ch.unread}</span>
+                      ) : (
+                        <ChevronRight size={16} className="meta-muted-icon" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))
+          )}
         </div>
       </div>
     )
@@ -460,12 +467,6 @@ export function Sidebar({
               <LogOut size={16} />
               Sign out
             </button>
-            {onResetDemo && (
-              <button className="danger-outline-btn subtle" onClick={onResetDemo}>
-                <RotateCcw size={16} />
-                Reset demo data
-              </button>
-            )}
           </div>
         </div>
       </div>

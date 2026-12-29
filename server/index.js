@@ -22,13 +22,17 @@ const PORT = Number(process.env.PORT || 3001)
 
 initDb()
 
+const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN
+  ? process.env.CLIENT_ORIGIN.split(',').map((s) => s.trim())
+  : '*'
+
 const app = express()
-app.use(cors())
+app.use(cors({ origin: CLIENT_ORIGIN }))
 app.use(express.json({ limit: '10mb' }))
 
 const server = http.createServer(app)
 const io = new Server(server, {
-  cors: { origin: '*', methods: ['GET', 'POST', 'PATCH', 'DELETE'] },
+  cors: { origin: CLIENT_ORIGIN, methods: ['GET', 'POST', 'PATCH', 'DELETE'] },
 })
 
 // Track online users: userId -> Set<socketId>
@@ -81,14 +85,6 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, online: onlineUsers.size, timestamp: Date.now() })
 })
 
-// Demo accounts list (no passwords) for easy quick-login buttons
-app.get('/api/auth/demo-users', (_req, res) => {
-  const rows = db
-    .prepare(`SELECT id, name, email, phone, about, avatar_color, last_seen FROM users WHERE email LIKE '%@apexchat.dev' ORDER BY name ASC`)
-    .all()
-  res.json({ users: rows.map((r) => sanitizeUser(r, getOnlineSet())) })
-})
-
 // Register with email OR phone + password
 app.post('/api/auth/register', (req, res) => {
   const { name, identifier, password, about } = req.body || {}
@@ -128,12 +124,6 @@ app.post('/api/auth/register', (req, res) => {
     now,
     now
   )
-
-  // Auto-add new user to the Apex Product Squad welcome group if it exists
-  const welcomeGroup = db.prepare(`SELECT id FROM chats WHERE id = 'chat_product_squad'`).get()
-  if (welcomeGroup) {
-    db.prepare(`INSERT OR IGNORE INTO chat_members (chat_id, user_id, role) VALUES ('chat_product_squad', ?, 'member')`).run(id)
-  }
 
   const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id)
   const token = signToken({ sub: user.id })
@@ -450,7 +440,7 @@ io.on('connection', (socket) => {
   // Delete message
   socket.on('message:delete', ({ chatId, messageId }) => {
     const row = db.prepare('SELECT sender_id FROM messages WHERE id = ? AND chat_id = ?').get(messageId, chatId)
-    if (!row) return
+    if (!row || row.sender_id !== userId) return
     db.prepare(`UPDATE messages SET deleted = 1, reactions_json = '[]' WHERE id = ?`).run(messageId)
     io.to(`chat:${chatId}`).emit('message:deleted', { chatId, messageId })
   })

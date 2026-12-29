@@ -1,7 +1,6 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { io } from 'socket.io-client'
 import { Loader2 } from 'lucide-react'
-import { INITIAL_COMMUNITIES } from './data/initialData'
 import { AuthScreen } from './components/AuthScreen'
 import { NavRail } from './components/NavRail'
 import { Sidebar } from './components/Sidebar'
@@ -17,7 +16,7 @@ import {
   ImageLightbox,
 } from './components/Modals'
 import { Toast } from './components/Toast'
-import { apiRequest, getToken, setToken } from './utils/api'
+import { API_BASE, apiRequest, getToken, setToken } from './utils/api'
 import {
   registerServiceWorker,
   getNotificationPermission,
@@ -101,7 +100,7 @@ export function App() {
   const [chats, setChats] = useState([])
   const [statuses, setStatuses] = useState([])
   const [calls, setCalls] = useState([])
-  const [communities] = useState(INITIAL_COMMUNITIES)
+  const [communities] = useState([])
 
   const [activeTab, setActiveTab] = useState('chats')
   const [activeChatId, setActiveChatId] = useState(null)
@@ -273,7 +272,7 @@ export function App() {
         }
         setAuthLoading(false)
 
-        socket = io(window.location.origin, {
+        socket = io(API_BASE || window.location.origin, {
           auth: { token },
           transports: ['websocket', 'polling'],
         })
